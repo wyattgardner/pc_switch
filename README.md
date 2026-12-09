@@ -81,6 +81,15 @@ Reading past the first object is optional, a client that closes early just misse
 
 send_command.py sends any of these, and the [Android app](https://github.com/wyattgardner/pc_switch_app) sends all three.
 
+## Announcements
+Every `BEACON_TIME` seconds (60 by default), starting as soon as the network is up, the board broadcasts one UDP datagram to its LAN's broadcast address on `BEACON_PORT` (7770):
+
+```json
+{"board": "pc-switch-office", "ports": [7776, 7775, 7774], "firmware": "2026-12-09T06:43:38Z"}
+```
+
+Nothing answers it. A listener such as a proxy can take the sender's address from the datagram and follow a board by its `BOARD_NAME` when its address changes, so names must differ between boards. Set `BEACON_PORT` to 0 to stop announcing.
+
 send_command.py usage:
 
 ```

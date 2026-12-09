@@ -12,7 +12,7 @@ import uos
 from micropython import const
 
 # ISO 8601 UTC firmware build identifier
-FIRMWARE = const('2026-12-09T06:31:05Z')
+FIRMWARE = const('2026-12-09T06:43:38Z')
 # Toggles between wireless (WiFi) and wired (Ethernet) mode
 # Set to true for Pico W and false for W5500-EVB-Pico
 WIRELESS_MODE = const(True)
@@ -54,6 +54,10 @@ LONG_RELAY_TIME = const(7000)
 # The motherboard ignores the power button for a moment after it cuts power, so a turn on queued
 # straight behind a force shutdown was being dropped
 FORCE_SHUTDOWN_GAP = const(1000)
+# UDP port the board announces itself on, broadcast to the LAN every BEACON_TIME seconds with its
+# BOARD_NAME, relay ports and FIRMWARE, so a proxy can follow it to a new address. 0 turns it off
+BEACON_PORT = const(7770)
+BEACON_TIME = const(60)
 # Will check for network connection drop every CHECK_TIME seconds, set to 0 to disable
 CHECK_TIME = const(180)
 # Max time in seconds to wait for a connected client to send its request before dropping it
@@ -193,6 +197,35 @@ async def _ping(host='8.8.8.8', port=53, timeout=3):
     finally:
         sock.close()
     
+def _broadcast_address():
+    # The LAN's own broadcast address, worked out from the interface's address and mask
+    ip, mask = nic.ifconfig()[:2]
+    return '.'.join(str(int(a) | (255 ^ int(m))) for a, m in zip(ip.split('.'), mask.split('.')))
+
+async def _beacon():
+    # Announces the board, the first time as soon as the network is up. Fire and forget: nothing
+    # answers, and a missed one is covered by the next.
+    message = ujson.dumps({
+        'board': BOARD_NAME,
+        'ports': [port for _, port in __RELAY_ASSIGNMENTS],
+        'firmware': FIRMWARE,
+    }).encode()
+
+    while True:
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                # lwIP drops a datagram to a broadcast address unless the socket allows it. Not every
+                # port names the constants, their lwIP values are used when it does not.
+                sock.setsockopt(getattr(socket, 'SOL_SOCKET', 0xfff), getattr(socket, 'SO_BROADCAST', 0x20), 1)
+                sock.sendto(message, (_broadcast_address(), BEACON_PORT))
+            finally:
+                sock.close()
+        except OSError as e:
+            _logger("Failed to announce the board: {}".format(e))
+
+        await uasyncio.sleep(BEACON_TIME)
+
 def _get_socket(ip='0.0.0.0', port=7776):
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setblocking(False)
@@ -466,6 +499,9 @@ async def main():
 
         if CHECK_TIME > 0:
             uasyncio.create_task(_check_connection())
+
+        if BEACON_PORT:
+            uasyncio.create_task(_beacon())
 
         for _, port in __RELAYS:
             sockets.append(_get_socket(port=port))
