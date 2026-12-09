@@ -3,7 +3,9 @@
 
 It listens on one TCP port per mapping and forwards every connection byte for
 byte to a relay on a board, so the app only ever needs the proxy's address.
-It serves a status page whose buttons send commands to the boards directly.
+It serves a status page whose buttons send commands to the boards directly,
+and it follows a board to a new address when the board announces itself
+there by name (firmware from 2026-12-09 broadcasts on UDP 7770).
 
 Standard library only, Python 3.11 or newer. Run it with a config file:
 
@@ -80,6 +82,15 @@ class Config:
     time_zone: tzinfo | None = None
     # the mappings used while the state directory has no mappings.json yet
     mappings: dict[int, Target] = field(default_factory=dict)
+    # UDP port boards announce themselves on; 0 turns following off
+    beacon_port: int = 7770
+    beacon_bind: str = "0.0.0.0"
+    # only announcements from addresses starting with one of these are
+    # followed; an empty string matches every address
+    lan_prefixes: tuple[str, ...] = ("192.168.1.",)
+    # a board's old address counts as gone after this long without an
+    # announcement from it
+    quiet_after: float = 150.0
 
 
 def _port(value, what: str) -> int:
@@ -109,6 +120,14 @@ def load_config(path: str | None) -> Config:
         cfg.templates = rel(data["templates"])
     if data.get("time_zone"):
         cfg.time_zone = ZoneInfo(data["time_zone"])
+
+    ann = data.get("announcements", {})
+    port = ann.get("port", cfg.beacon_port)
+    cfg.beacon_port = 0 if port == 0 else _port(port, "announcements.port")
+    cfg.beacon_bind = str(ann.get("bind", cfg.beacon_bind))
+    prefix = ann.get("lan_prefix", list(cfg.lan_prefixes))
+    cfg.lan_prefixes = (prefix,) if isinstance(prefix, str) else tuple(str(x) for x in prefix)
+    cfg.quiet_after = float(ann.get("quiet_after", cfg.quiet_after))
 
     for m in data.get("mappings", []):
         local = _port(m["local_port"], "mappings.local_port")
@@ -271,6 +290,94 @@ class Probe:
     error: str = ""
 
 
+# ==================== following boards by name: deciding ====================
+#
+# Boards on firmware from 2026-12-09 broadcast {"board": BOARD_NAME, "ports":
+# [...], "firmware": ...} on UDP 7770 every minute. The proxy learns which
+# name owns the address its mappings point at, and when that name turns up
+# at another address, moves those mappings there. The app only ever talks to
+# the proxy, so this is all it takes for a board's new address to stop
+# mattering.
+#
+# Two boards left on the same name would drag the mappings between them, so a
+# name is only followed to a new address once its old address has gone
+# quiet: no announcement from it for quiet_after seconds (150 by default).
+# This part has no IO, so it can be tested on its own.
+
+
+@dataclass(frozen=True)
+class Act:
+    """What one announcement calls for: stay, adopt, moved (from other) or
+    twin (other is still announcing the same name)."""
+
+    kind: str
+    other: str = ""
+
+
+def decide(owners: dict[str, str], heard: dict[tuple[str, str], float],
+           maps: dict[int, Target], name: str, ip: str, now: float, quiet_after: float) -> Act:
+    """What an announcement of name from ip calls for, given what is known.
+
+    owners maps a board name to the address the mappings know it by; heard
+    maps (name, ip) to when that pair was last announced, not counting this
+    announcement. A name not known yet is learned only when a mapping points
+    at its address, so a board the proxy does not forward to is left alone.
+    """
+    known = owners.get(name)
+    if known is None:
+        return Act("adopt") if any(t.ip == ip for t in maps.values()) else Act("stay")
+    if known == ip:
+        return Act("stay")
+    last = heard.get((name, known))
+    if last is not None and now - last < quiet_after:
+        return Act("twin", known)
+    return Act("moved", known)
+
+
+def board_name(data: bytes) -> str | None:
+    """The board's name, when the datagram is an announcement."""
+    try:
+        v = json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    name = v.get("board") if isinstance(v, dict) else None
+    return name if isinstance(name, str) and name else None
+
+
+def on_lan(ip: str, prefixes: tuple[str, ...]) -> bool:
+    """Only an address on the LAN is followed: anything else on the network
+    could otherwise announce a name and take its mappings."""
+    return any(ip.startswith(p) for p in prefixes)
+
+
+def move_maps(maps: dict[int, Target], old: str, new: str) -> dict[int, Target]:
+    """Every mapping that pointed at old, pointing at new instead, in place."""
+    return {k: (Target(new, t.port, t.name) if t.ip == old else t) for k, t in maps.items()}
+
+
+# the owners file, boards.json: {"<board name>": "<ip>", ...}
+
+
+def read_owners(text: str) -> dict[str, str]:
+    try:
+        v = json.loads(text)
+    except ValueError:
+        return {}
+    return {k: ip for k, ip in v.items() if isinstance(ip, str)} if isinstance(v, dict) else {}
+
+
+def owners_text(owners: dict[str, str]) -> str:
+    return json.dumps(owners, indent=2)
+
+
+class _Announcements(asyncio.DatagramProtocol):
+    def __init__(self, queue: asyncio.Queue):
+        self.queue = queue
+
+    def datagram_received(self, data: bytes, addr) -> None:
+        self.queue.put_nowait((data, addr[0]))
+
+
 # ==================== the proxy ====================
 
 
@@ -291,6 +398,10 @@ class Proxy:
         self.tasks: set[asyncio.Task] = set()
         self.page_tpl = ""
         self.row_tpl = ""
+        # board name -> the address the mappings know it by, and when each
+        # (name, address) pair was last announced
+        self.owners: dict[str, str] = {}
+        self.heard: dict[tuple[str, str], float] = {}
 
     def spawn(self, coro) -> asyncio.Task:
         t = asyncio.create_task(coro)
@@ -960,6 +1071,83 @@ class Proxy:
         writer.write(b"0\r\n\r\n")
         await writer.drain()
 
+    # ---------- following boards by name ----------
+    #
+    # decide() above decides; this listens for announcements, keeps what it
+    # learned in boards.json, and moves mappings the way a page edit does:
+    # stop the listeners, save the moved mappings, start them again.
+
+    async def announcements(self) -> None:
+        owners_file = self.cfg.state_dir / "boards.json"
+        try:
+            self.owners = read_owners(owners_file.read_text())
+        except OSError:
+            self.owners = {}
+        self.heard = {}
+        queue: asyncio.Queue = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        try:
+            transport, _ = await loop.create_datagram_endpoint(
+                lambda: _Announcements(queue), local_addr=(self.cfg.beacon_bind, self.cfg.beacon_port)
+            )
+        except OSError as e:
+            log.info(f"Not following boards by name: cannot listen on UDP {self.cfg.beacon_port} - {e}")
+            return
+        log.info(f"Listening for board announcements on UDP {self.cfg.beacon_port}")
+        try:
+            # one at a time, so a move finishes before the next announcement
+            # is weighed
+            while True:
+                data, ip = await queue.get()
+                name = board_name(data)
+                if name is None or not on_lan(ip, self.cfg.lan_prefixes):
+                    continue
+                try:
+                    await self.announced(owners_file, name, ip)
+                except Exception:  # noqa: BLE001
+                    log.exception(f"Handling an announcement of {name!r} from {ip} failed")
+        finally:
+            transport.close()
+
+    def save_owners(self, owners_file: Path) -> None:
+        try:
+            write_file(owners_file, owners_text(self.owners))
+        except OSError as e:
+            log.info(f"Failed to save board names to {owners_file}: {e}")
+
+    async def announced(self, owners_file: Path, name: str, ip: str) -> None:
+        now = time.monotonic()
+        fresh = (name, ip) not in self.heard
+        act = decide(self.owners, self.heard, self.maps, name, ip, now, self.cfg.quiet_after)
+        self.heard[(name, ip)] = now
+        if act.kind == "adopt":
+            self.owners[name] = ip
+            self.save_owners(owners_file)
+            log.info(f"Board {name!r} announces from {ip}; its mappings now follow it by name")
+        elif act.kind == "twin":
+            if fresh:
+                log.info(
+                    f"Board {name!r} announces from both {act.other} and {ip}; not moving anything "
+                    f"until {act.other} goes quiet - give each board its own BOARD_NAME"
+                )
+        elif act.kind == "moved":
+            self.owners[name] = ip
+            self.save_owners(owners_file)
+            await self.move(name, act.other, ip)
+
+    async def move(self, name: str, old: str, new: str) -> None:
+        """Point every mapping at old to new instead, restarting their listeners."""
+        async with self.edit:
+            moving = [local for local, t in self.maps.items() if t.ip == old]
+            for local in moving:
+                self.unlisten(local)
+            self.maps = move_maps(self.maps, old, new)
+            self.save_mappings()
+            names = ", ".join(f"{self.maps[local].label} on :{local}" for local in moving)
+            log.info(f"Board {name!r} moved from {old} to {new}; following it: {names}")
+            for local in moving:
+                await self.listen(local, self.maps[local])
+
     # ---------- startup ----------
 
     async def run(self) -> None:
@@ -971,6 +1159,8 @@ class Proxy:
         for local, target in list(self.maps.items()):
             await self.listen(local, target)
         self.spawn(self.probe_forever())
+        if self.cfg.beacon_port:
+            self.spawn(self.announcements())
         web = await asyncio.start_server(self.http, self.cfg.bind, self.cfg.web_port)
         log.info(f"Status page on http://{self.cfg.bind}:{self.cfg.web_port}")
         async with web:

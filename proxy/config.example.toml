@@ -7,12 +7,26 @@
 bind = "0.0.0.0"
 # Port of the status page
 web_port = 8082
-# Where mappings.json, the mappings as edited on the page, is kept
+# Where mappings.json (the mappings as edited on the page) and boards.json
+# (which board name owns which address) are kept
 state_dir = "state"
 # Directory holding page.html and row.html, next to the script by default
 # templates = "templates"
 # Time zone for log lines and the times on the page, system time when unset
 # time_zone = "America/New_York"
+
+[announcements]
+# UDP port boards announce themselves on (BEACON_PORT in main.py), 0 to stop
+# following boards to new addresses
+port = 7770
+# Only announcements from addresses starting with this are followed, so
+# nothing outside your LAN can take a mapping by announcing a board's name.
+# A list of prefixes works too, and "" accepts every address.
+lan_prefix = "192.168.1."
+# Seconds a board's old address must go quiet before its name is followed to
+# a new one, so two boards left on the same BOARD_NAME do not drag the
+# mappings back and forth
+# quiet_after = 150
 
 # The mappings to start with: a local port the app connects to, and the board
 # relay it forwards to. Once a mapping is added, edited or deleted on the page
