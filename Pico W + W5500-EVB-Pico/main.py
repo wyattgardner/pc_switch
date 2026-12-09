@@ -12,12 +12,15 @@ import uos
 from micropython import const
 
 # ISO 8601 UTC firmware build identifier
-FIRMWARE = const('2026-08-16T08:42:18Z')
+FIRMWARE = const('2026-12-09T06:31:05Z')
 # Toggles between wireless (WiFi) and wired (Ethernet) mode
 # Set to true for Pico W and false for W5500-EVB-Pico
 WIRELESS_MODE = const(True)
 # SSID (name) and password of your WiFi network
 __SSID, __PASSWORD = const('your SSID'), const('your password')
+# Name the board goes by on the network, sent as its DHCP hostname and answered over mDNS as <name>.local
+# Give every board its own, letters, digits and hyphens only, or leave empty to keep the default
+BOARD_NAME = const('pc-switch')
 # GPIO pins used for relays and their corresponding ports used for socket communication (default 7776)
 # Add or remove (GPIO, port) pairs to serve any number of relays
 __RELAY_ASSIGNMENTS = ((2, 7776), (3, 7775), (4, 7774))
@@ -46,6 +49,11 @@ CONNECTION_ATTEMPTS = const(10)
 SHORT_RELAY_TIME = const(200)
 # Time in milliseconds that the relay is activated for force shutdown command
 LONG_RELAY_TIME = const(7000)
+# Time in milliseconds the relay stays free after a force shutdown before a queued command or the
+# scheduled reboot's power on may use it
+# The motherboard ignores the power button for a moment after it cuts power, so a turn on queued
+# straight behind a force shutdown was being dropped
+FORCE_SHUTDOWN_GAP = const(1000)
 # Will check for network connection drop every CHECK_TIME seconds, set to 0 to disable
 CHECK_TIME = const(180)
 # Max time in seconds to wait for a connected client to send its request before dropping it
@@ -57,6 +65,14 @@ SYNC_ATTEMPTS = const(5)
 SYNC_RETRY_TIME = const(10)
 
 # Initialize network functionality
+if BOARD_NAME:
+    # Has to be set before the interface comes up, DHCP sends it with the first request
+    try:
+        network.hostname(BOARD_NAME)
+    except (AttributeError, ValueError, OSError):
+        # Builds before MicroPython 1.20 have no network.hostname, the board keeps its default name
+        pass
+
 if WIRELESS_MODE:
     nic = network.WLAN(network.STA_IF)
     # Clears any association left over from a soft reset
@@ -247,25 +263,42 @@ async def force_shutdown(relay):
     await uasyncio.sleep_ms(LONG_RELAY_TIME)
     relay.value(0)
 
-async def _run_command(request, relay, lock, queue, conn=None):
-    # A queued command keeps its connection open so the client can be told the moment its turn
-    # comes. That is sent here rather than after the relay work so it lands with the log line
-    # below it, matching an ack, which also arrives before the relay moves.
+def _notify(conn, response):
+    # Returns the connection while it is still worth writing to, None once it is not
+    if conn == None:
+        return None
+
+    try:
+        conn.sendall(ujson.dumps({'response': response}) + '\n')
+        return conn
+    except OSError as e:
+        # A client that only wanted the first reply may already be gone, which is fine
+        _logger("Failed to send {} notice: {}".format(response, e))
+        conn.close()
+        return None
+
+async def _run_command(request, relay, lock, queue, conn=None, queued=False):
+    # The connection stays open while the command runs so the client can follow it. A queued command
+    # is told 'running' the moment its turn comes, which is the moment an ack marks for one that runs
+    # at once, and every command is told 'done' once the relay lets go.
     try:
         async with lock:
-            if conn != None:
-                try:
-                    conn.sendall(ujson.dumps({'response': 'running'}) + '\n')
-                except OSError as e:
-                    _logger("Failed to send start notice: {}".format(e))
-
-                conn.close()
-                conn = None
+            if queued:
+                conn = _notify(conn, 'running')
 
             if request == 'turn_pc_on':
                 await power_on(relay)
             else:
                 await force_shutdown(relay)
+
+            conn = _notify(conn, 'done')
+            if conn != None:
+                conn.close()
+                conn = None
+
+            # Still holding the lock, so a command queued behind a force shutdown waits out the gap
+            if request == 'force_shutdown_pc':
+                await uasyncio.sleep_ms(FORCE_SHUTDOWN_GAP)
     finally:
         queue[0] -= 1
 
@@ -281,7 +314,7 @@ async def daily_task(reboot_relay=None):
                 _logger("Performing scheduled forced reboot...")
 
                 await force_shutdown(reboot_relay)
-                await uasyncio.sleep(3)
+                await uasyncio.sleep_ms(FORCE_SHUTDOWN_GAP)
                 await power_on(reboot_relay)
 
             _logger("Syncing RTC...")
@@ -300,7 +333,7 @@ async def receive_command(socket, relay, port):
 
     while True:
         conn, addr, data, command = None, None, None, None
-        # A queued command's connection outlives this loop pass, _run_command closes it
+        # A command's connection outlives this loop pass, _run_command closes it
         keep_open = False
 
         try:
@@ -374,11 +407,12 @@ async def receive_command(socket, relay, port):
                     keep_open = True
                     queue[0] += 1
                     _logger("Busy, command queued...\n")
-                    uasyncio.create_task(_run_command(request, relay, lock, queue, conn))
+                    uasyncio.create_task(_run_command(request, relay, lock, queue, conn, True))
                 else:
                     response = 'ack'
+                    keep_open = True
                     queue[0] += 1
-                    uasyncio.create_task(_run_command(request, relay, lock, queue))
+                    uasyncio.create_task(_run_command(request, relay, lock, queue, conn))
 
                 try:
                     conn.sendall(ujson.dumps({'response': response}) + '\n')
@@ -423,6 +457,8 @@ async def sync_time(attempts=0):
 async def main():
     try:
         _logger("Beginning a new session on firmware v{}".format(FIRMWARE))
+        if BOARD_NAME:
+            _logger("Name: {} ({}.local)".format(BOARD_NAME, BOARD_NAME))
         _logger("Board: {} {}".format(uos.uname().machine, '(wireless)' if WIRELESS_MODE else '(wired)'))
         _logger(_relay_summary() + "\n")
 

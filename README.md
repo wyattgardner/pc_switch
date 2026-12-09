@@ -16,14 +16,14 @@ Supported boards, each with its own folder in this repository:
 
 # Setup
 1. Flash MicroPython onto your board, see your board's section below for the firmware it needs.
-2. Open main.py in your board's folder and set the options at the top. On the Pico W that includes your network's SSID and password.
+2. Open main.py in your board's folder and set the options at the top. On the Pico W that includes your network's SSID and password. Give each board its own `BOARD_NAME`, which it sends to your router as its hostname and answers to over mDNS as `<name>.local`.
 3. Upload main.py to the root directory of the board (methods include the [Thonny editor](https://projects.raspberrypi.org/en/projects/getting-started-with-the-pico/9), the MicroPico extension in VS Code, or `mpremote fs cp main.py :main.py`). Optionally upload boot.py from this repository's root alongside it, which turns on [WebREPL](#updating-over-the-network).
 4. Disconnect power button wires from power button pins on your PC's motherboard.
 5. Connect a jumper wire splitter to the pins and reconnect the power button wires to one end of the splitter.
 6. On the other end of the splitter, run two jumper wires to the NO and COM pins of the relay.
 7. Use jumper wires to connect the board's relay GPIO to the relay's IN pin, a 3.3V pin to the relay's VCC pin, and a GND pin to the relay's GND pin. The GPIOs each board uses are listed in its section below.
 8. Power the board to start the program.
-9. Figure out the LAN address assigned to the board. You could look at your network gateway's UI or view the program's output over a MicroPython REPL connection (e.g. MicroPico).
+9. Figure out the LAN address assigned to the board. You could look for its `BOARD_NAME` in your network gateway's UI or view the program's output over a MicroPython REPL connection (e.g. MicroPico). Reserving that address for the board in your gateway (a DHCP reservation) keeps it from changing.
 10. Enter the LAN address into the [accompanying Android app](https://github.com/wyattgardner/pc_switch_app).
     * To use your network's WAN address to send the packet, you must forward the port you're using (7776 by default) to the board.
 11. You can now use the app to turn on your PC.
@@ -53,22 +53,33 @@ The board answers with a response and, for `reboot_board`, restarts right after 
 | --- | --- |
 | `ack` | Request accepted and being carried out now |
 | `queued` | Request accepted but waiting behind the running command |
+| `running` | A queued command's turn has come, sent as the second object |
+| `done` | The relay has let go, sent last for every command that ran |
 | `error` | Request was missing or not one of the three above |
 | `full` | A command is already running with another queued, so this one was dropped |
 
 Each relay listens on its own port and handles one request at a time, queueing at most one behind the running command.
 
-A `queued` reply is the one case where the connection stays open. The board holds it until the command ahead has released the relay, then sends a second object as the queued command starts and closes:
+For `turn_pc_on` and `force_shutdown_pc` the connection stays open while the command runs, so a client can follow it. One that runs at once gets two objects, a queued one gets three, and the board closes after the last:
 
 ```json
-{"response": "running"}
+{"response": "ack"}
+{"response": "done"}
 ```
 
-`running` marks the same moment for a queued command that `ack` marks for one that runs immediately: the board is about to move the relay, not finished with it. That keeps a client's timing consistent whichever reply it got.
+```json
+{"response": "queued"}
+{"response": "running"}
+{"response": "done"}
+```
 
-Reading that second object is optional, a client that closes after `queued` just misses it. Since it can arrive several seconds later (a force shutdown ahead of it holds the relay for `LONG_RELAY_TIME`), give the second read a longer timeout than the first.
+`ack` and `running` mark the same moment, the board is about to move the relay. `done` marks the relay letting go, 200 ms later for `turn_pc_on` (`SHORT_RELAY_TIME`) and 7 s later for `force_shutdown_pc` (`LONG_RELAY_TIME`). Between the two the relay is held, which is what a client can show as the command being carried out.
 
-send_command.py sends any of these, and the [Android app](https://github.com/wyattgardner/pc_switch_app) sends `turn_pc_on` and `force_shutdown_pc`.
+After a force shutdown the relay stays free for another `FORCE_SHUTDOWN_GAP` (1 s) before a queued command may use it, since the motherboard ignores the power button for a moment after it cuts power. That makes a force restart one force shutdown followed straight away by a turn on, which the board queues and runs once the gap is over. `running` for the turn on arrives after the gap.
+
+Reading past the first object is optional, a client that closes early just misses the rest. Since they can arrive several seconds later, give those reads a longer timeout than the first. Boards on firmware older than 2026-12-09 close after `ack`, and after `running` for a queued command, without sending `done`, so treat the board closing as the command being done.
+
+send_command.py sends any of these, and the [Android app](https://github.com/wyattgardner/pc_switch_app) sends all three.
 
 send_command.py usage:
 

@@ -8,16 +8,16 @@ import socket
 DEFAULT_PORT = 7776
 # Seconds to wait for the board to acknowledge
 TIMEOUT = 5
-# Seconds to wait for the board to report a queued command starting, which only happens once the
-# command ahead of it has released the relay
+# Seconds to wait for each later response, a queued command only starts once the command ahead of
+# it has released the relay, and a force shutdown holds it for seconds
 QUEUED_TIMEOUT = 30
 
 def send_command(host, command='reboot_board', port=DEFAULT_PORT, timeout=TIMEOUT):
     """
-    Sends a single request to a board and returns its response as a string.
+    Sends a single request to a board and returns its responses as a string.
 
-    A queued command gets a second response once it starts running, so both are returned
-    separated by an arrow.
+    A command that runs keeps the connection open until the relay lets go, so every object the
+    board sends is returned, separated by arrows.
     """
     sock = socket.socket()
     sock.settimeout(timeout)
@@ -25,20 +25,31 @@ def send_command(host, command='reboot_board', port=DEFAULT_PORT, timeout=TIMEOU
     try:
         sock.connect((host, port))
         sock.sendall(json.dumps({'request': command}).encode())
-        response = sock.recv(128).decode().strip()
+        reader = sock.makefile('r')
+        responses = []
 
-        try:
-            queued = json.loads(response).get('response') == 'queued'
-        except ValueError:
-            # Anything unparseable is passed straight back to the caller to look at
-            queued = False
+        while True:
+            line = reader.readline().strip()
+            if not line:
+                # The board closed, older firmware does so without sending done
+                break
 
-        if not queued:
-            return response
+            responses.append(line)
 
-        print(f"{response} -> waiting for the running command to finish...")
-        sock.settimeout(QUEUED_TIMEOUT)
-        return response + ' -> ' + sock.recv(128).decode().strip()
+            try:
+                response = json.loads(line).get('response')
+            except ValueError:
+                # Anything unparseable is passed straight back to the caller to look at
+                break
+
+            if response not in ('ack', 'queued', 'running'):
+                break
+
+            print(f"{line} -> waiting for the board...")
+            # Later objects only come once the relay moves or lets go, seconds later
+            sock.settimeout(QUEUED_TIMEOUT)
+
+        return ' -> '.join(responses)
     finally:
         sock.close()
 
