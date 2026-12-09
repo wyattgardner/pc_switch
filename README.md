@@ -124,7 +124,7 @@ Ethernet plus Power over Ethernet, so one cable carries both network and power a
 
 Board specific parts:
 - [Olimex ESP32-POE](https://www.olimex.com/Products/IoT/ESP32/ESP32-POE/open-source-hardware) and an Ethernet cable
-- A PoE switch or injector, or a USB-C cable if you'd rather power it that way
+- A PoE switch or injector, or a MicroUSB cable if you'd rather power it that way
 
 Setup notes:
 - Flash the [generic ESP32 build of MicroPython](https://micropython.org/download/ESP32_GENERIC/) with [esptool](https://docs.espressif.com/projects/esptool/en/latest/esp32/), `esptool erase-flash` then `esptool write-flash 0x1000 ESP32_GENERIC-<version>.bin`. Auto reset works, so no need to hold the button.
