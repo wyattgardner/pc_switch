@@ -1,0 +1,50 @@
+
+        <div class="bg-slate-900 p-3 rounded ring-1 ring-slate-800">
+            <!-- Address line and controls are separate rows. One row of six
+                 items cannot fit a phone, and letting it scroll sideways puts
+                 the buttons off screen. -->
+            <div class="flex items-center gap-2 min-w-0">
+                <span class="font-mono text-xs sm:text-sm text-slate-300 shrink-0">{{bind}}:{{local_port}}</span>
+                <span class="text-slate-600 shrink-0">&rarr;</span>
+                <div class="flex-1 min-w-0 text-right">
+                    {{name_html}}
+                    <span class="font-mono text-xs sm:text-sm text-slate-300 break-all block">{{target_ip_html}}</span>
+                    <span class="font-mono text-slate-500 text-xs block">port {{target_port}}</span>
+                </div>
+                <div class="flex flex-col items-end gap-1 shrink-0">
+                    <span class="px-2 py-0.5 rounded text-xs {{proxy_class}}">{{proxy_text}}</span>
+                    <span class="px-2 py-0.5 rounded text-xs {{board_class}}" title="{{board_title}}">{{board_text}}</span>
+                </div>
+            </div>
+            <div class="flex flex-wrap gap-1 mt-2 justify-end">
+                <button onclick="sendCommand({{local_port}}, 'turn_pc_on', '{{label}}', this)" title="Power on (IEC 60417-5009)"
+                    class="px-3 py-2 sm:px-2 sm:py-1 bg-emerald-900 text-emerald-200 rounded text-xs hover:bg-emerald-800 transition-colors flex items-center">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.2" class="iec"><path d="M12 3v9"/><path d="M6.6 6.6a8 8 0 1 0 10.8 0"/></svg>
+                </button>
+                <button onclick="sendCommand({{local_port}}, 'force_shutdown_pc', '{{label}}', this)" title="Force shutdown (IEC 60417-5008)"
+                    class="px-3 py-2 sm:px-2 sm:py-1 bg-red-900 text-red-200 rounded text-xs hover:bg-red-800 transition-colors flex items-center">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="iec"><circle cx="12" cy="12" r="8"/></svg>
+                </button>
+                <button onclick="sendCommand({{local_port}}, 'force_restart', '{{label}}', this)"
+                    title="Force restart: force shutdown, then power on once the board's gap after it is over"
+                    class="px-3 py-2 sm:px-2 sm:py-1 bg-orange-900 text-orange-200 rounded text-xs hover:bg-orange-800 transition-colors flex items-center">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" class="iec"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/></svg>
+                </button>
+                <button onclick="sendCommand({{local_port}}, 'reboot_board', '{{label}}', this)"
+                    title="Reboot the switch board itself (IEC 60417-5010) - does not touch the PC"
+                    class="px-3 py-2 sm:px-2 sm:py-1 bg-slate-800 text-amber-300 rounded text-xs hover:bg-slate-700 transition-colors flex items-center">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.2" class="iec"><path d="M12 4v7"/><path d="M7.5 6.6a7 7 0 1 0 9 0"/><circle cx="12" cy="12" r="10.5" stroke-dasharray="2 2.5"/></svg>
+                </button>
+                <button onclick="openEditModal({{local_port}}, '{{target_ip_js}}', {{target_port}}, '{{name_js}}')" title="Edit mapping"
+                    class="px-3 py-2 sm:px-2 sm:py-1 bg-slate-800 text-slate-300 rounded text-xs hover:bg-slate-700 transition-colors">
+                    Edit
+                </button>
+                <form action="/mappings/{{local_port}}/delete" method="POST" class="inline"
+                    onsubmit="return confirm('Delete mapping for port {{local_port}}?');">
+                    <button type="submit" title="Delete mapping"
+                        class="px-3 py-2 sm:px-2 sm:py-1 bg-slate-800 text-red-300 rounded text-xs hover:bg-slate-700 transition-colors">
+                        Del
+                    </button>
+                </form>
+            </div>
+        </div>

@@ -1,0 +1,30 @@
+# PC Switch proxy settings. Copy to config.toml and edit, then run
+#   python3 pc_switch_proxy.py --config config.toml
+# (or set PC_SWITCH_PROXY_CONFIG to the file's path). Every setting is
+# optional. Relative paths are read from this file's directory.
+
+# Address the relay listeners and the status page bind to
+bind = "0.0.0.0"
+# Port of the status page
+web_port = 8082
+# Where mappings.json, the mappings as edited on the page, is kept
+state_dir = "state"
+# Directory holding page.html and row.html, next to the script by default
+# templates = "templates"
+# Time zone for log lines and the times on the page, system time when unset
+# time_zone = "America/New_York"
+
+# The mappings to start with: a local port the app connects to, and the board
+# relay it forwards to. Once a mapping is added, edited or deleted on the page
+# they are kept in state_dir/mappings.json, which then wins over these.
+[[mappings]]
+local_port = 7776
+target_ip = "192.168.1.100"
+target_port = 7776
+name = "Desktop"
+
+[[mappings]]
+local_port = 7775
+target_ip = "192.168.1.101"
+target_port = 7775
+name = "Server"

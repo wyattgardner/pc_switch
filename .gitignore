@@ -2,3 +2,6 @@
 .build/
 .build.py
 .build.json
+proxy/config.toml
+proxy/state/
+__pycache__/

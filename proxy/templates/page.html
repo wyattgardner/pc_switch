@@ -1,0 +1,355 @@
+
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PC Switch Proxy</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        /* IEC 60417 glyphs are not in most UI fonts at a usable weight, so the
+           power symbols are drawn as SVG rather than set as text. */
+        .iec { width: 1rem; height: 1rem; stroke-width: 2.2; }
+        /* A command button's state while its command is in flight: faded until
+           the board answers, blue while queued behind another command, and
+           dark blue while the relay is held. !important beats the button's
+           own Tailwind colours without having to remember them. */
+        button.cmd-pending { opacity: 0.5; }
+        button.cmd-queued { background-color: #0369a1 !important; color: #e0f2fe !important; }
+        button.cmd-running { background-color: #1e3a8a !important; color: #dbeafe !important; }
+    </style>
+</head>
+<body class="bg-slate-950 text-slate-200 overflow-x-hidden">
+    <div class="container mx-auto mt-4 sm:mt-10 p-4 sm:p-6 max-w-2xl bg-slate-900 rounded-xl shadow-lg ring-1 ring-slate-800">
+        <h1 class="text-2xl sm:text-3xl font-bold mb-4 sm:mb-6 text-center text-slate-100 flex items-center justify-center gap-2 sm:gap-3">
+            <!-- IEC 60417-5009 STANDBY -->
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round"
+                 class="w-7 h-7 text-indigo-400" stroke-width="2">
+                <path d="M12 3v9"/>
+                <path d="M6.6 6.6a8 8 0 1 0 10.8 0"/>
+            </svg>
+            PC Switch Proxy
+        </h1>
+
+        <div class="space-y-4">
+            <!-- Status Indicator -->
+            {{status_banner}}
+
+            <!-- Stats Card -->
+            <div class="bg-slate-800/60 p-4 rounded-lg ring-1 ring-slate-700/50">
+                <h2 class="text-xl font-semibold mb-3 text-slate-300">Statistics</h2>
+                <div class="grid grid-cols-2 gap-4">
+                    <div class="bg-slate-900 p-3 rounded ring-1 ring-slate-800">
+                        <p class="text-sm text-slate-400">Total Connections</p>
+                        <p class="text-2xl font-bold text-indigo-400">{{total_connections}}</p>
+                    </div>
+                    <div class="bg-slate-900 p-3 rounded ring-1 ring-slate-800">
+                        <p class="text-sm text-slate-400">Active Connections</p>
+                        <p class="text-2xl font-bold text-indigo-400">{{active_connections}}</p>
+                    </div>
+                    <div class="bg-slate-900 p-3 rounded ring-1 ring-slate-800 col-span-2">
+                        <p class="text-sm text-slate-400">Uptime</p>
+                        <p class="text-2xl font-bold text-indigo-400">{{uptime}}</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Add New Mapping Form -->
+            <div class="bg-slate-800/60 p-4 rounded-lg ring-1 ring-slate-700/50">
+                <h2 class="text-xl font-semibold mb-3 text-slate-300">Add New Mapping</h2>
+                <form action="/mappings" method="POST" class="space-y-3">
+                    <div>
+                        <label class="block text-sm text-slate-400 mb-1">PC Name</label>
+                        <input type="text" name="name"
+                            class="w-full px-3 py-2 bg-slate-900 border border-slate-700 text-slate-100 rounded focus:outline-none focus:ring-2 focus:ring-indigo-500 placeholder-slate-600"
+                            placeholder="Desktop">
+                    </div>
+                    <div class="grid grid-cols-3 gap-3">
+                        <div>
+                            <label class="block text-sm text-slate-400 mb-1">Local Port</label>
+                            <input type="number" name="local_port" required min="1" max="65535"
+                                class="w-full px-3 py-2 bg-slate-900 border border-slate-700 text-slate-100 rounded focus:outline-none focus:ring-2 focus:ring-indigo-500 placeholder-slate-600"
+                                placeholder="7777">
+                        </div>
+                        <div>
+                            <label class="block text-sm text-slate-400 mb-1">Target IP</label>
+                            <input type="text" name="target_ip" required
+                                class="w-full px-3 py-2 bg-slate-900 border border-slate-700 text-slate-100 rounded focus:outline-none focus:ring-2 focus:ring-indigo-500 placeholder-slate-600"
+                                placeholder="192.168.1.100">
+                        </div>
+                        <div>
+                            <label class="block text-sm text-slate-400 mb-1">Target Port</label>
+                            <input type="number" name="target_port" required min="1" max="65535"
+                                class="w-full px-3 py-2 bg-slate-900 border border-slate-700 text-slate-100 rounded focus:outline-none focus:ring-2 focus:ring-indigo-500 placeholder-slate-600"
+                                placeholder="7777">
+                        </div>
+                    </div>
+                    <button type="submit"
+                        class="w-full bg-indigo-600 text-white py-2 px-4 rounded hover:bg-indigo-500 transition-colors font-medium">
+                        + Add Mapping
+                    </button>
+                </form>
+            </div>
+
+            <!-- Forward Mappings -->
+            <div class="bg-slate-800/60 p-4 rounded-lg ring-1 ring-slate-700/50">
+                <h2 class="text-xl font-semibold mb-3 text-slate-300">PC Switches</h2>
+                <div class="space-y-2">
+                    {{mappings_html}}
+                </div>
+            </div>
+        </div>
+
+        <p class="text-center text-slate-500 text-sm mt-6">
+            Page refreshes every 10s &middot; boards probed every 30s while this page is open<span id="refreshPaused" class="hidden"> &middot; paused</span>
+        </p>
+    </div>
+
+    <!-- Toasts: command results land here -->
+    <div id="toasts" class="fixed z-50 space-y-2 inset-x-2 bottom-2 sm:inset-x-auto sm:right-4 sm:bottom-4 sm:w-80"></div>
+
+    <!-- Edit Modal -->
+    <div id="editModal" class="fixed inset-0 bg-black bg-opacity-70 hidden items-center justify-center z-50">
+        <div class="bg-slate-900 ring-1 ring-slate-700 rounded-xl p-6 w-full max-w-md mx-4">
+            <h3 class="text-xl font-semibold mb-4 text-slate-200">Edit Mapping</h3>
+            <form id="editForm" method="POST" class="space-y-3">
+                <input type="hidden" name="_method" value="PUT">
+                <input type="hidden" id="edit_original_port" name="original_port">
+                <div>
+                    <label class="block text-sm text-slate-400 mb-1">PC Name</label>
+                    <input type="text" id="edit_name" name="name"
+                        class="w-full px-3 py-2 bg-slate-950 border border-slate-700 text-slate-100 rounded focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+                <div>
+                    <label class="block text-sm text-slate-400 mb-1">Local Port</label>
+                    <input type="number" id="edit_local_port" name="local_port" required min="1" max="65535"
+                        class="w-full px-3 py-2 bg-slate-950 border border-slate-700 text-slate-100 rounded focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+                <div>
+                    <label class="block text-sm text-slate-400 mb-1">Target IP</label>
+                    <input type="text" id="edit_target_ip" name="target_ip" required
+                        class="w-full px-3 py-2 bg-slate-950 border border-slate-700 text-slate-100 rounded focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+                <div>
+                    <label class="block text-sm text-slate-400 mb-1">Target Port</label>
+                    <input type="number" id="edit_target_port" name="target_port" required min="1" max="65535"
+                        class="w-full px-3 py-2 bg-slate-950 border border-slate-700 text-slate-100 rounded focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+                <div class="flex gap-3 mt-4">
+                    <button type="button" onclick="closeEditModal()"
+                        class="flex-1 bg-slate-700 text-slate-200 py-2 px-4 rounded hover:bg-slate-600 transition-colors font-medium">
+                        Cancel
+                    </button>
+                    <button type="submit"
+                        class="flex-1 bg-indigo-600 text-white py-2 px-4 rounded hover:bg-indigo-500 transition-colors font-medium">
+                        Save Changes
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        function openEditModal(localPort, targetIp, targetPort, name) {
+            document.getElementById('edit_original_port').value = localPort;
+            document.getElementById('edit_name').value = name || '';
+            document.getElementById('edit_local_port').value = localPort;
+            document.getElementById('edit_target_ip').value = targetIp;
+            document.getElementById('edit_target_port').value = targetPort;
+            document.getElementById('editForm').action = '/mappings/' + localPort;
+            document.getElementById('editModal').classList.remove('hidden');
+            document.getElementById('editModal').classList.add('flex');
+        }
+
+        function closeEditModal() {
+            document.getElementById('editModal').classList.add('hidden');
+            document.getElementById('editModal').classList.remove('flex');
+        }
+
+        document.getElementById('editModal').addEventListener('click', function(e) {
+            if (e.target === this) closeEditModal();
+        });
+
+        // ---- toasts ----------------------------------------------------
+        // A command takes up to 5s to resolve and its result is the whole
+        // point of pressing the button, so the page must not reload out from
+        // under it. Every outstanding toast or in-flight command holds the
+        // refresh off; that is what `pending` counts.
+        let pending = 0;
+
+        function setPaused() {
+            document.getElementById('refreshPaused').classList.toggle('hidden', pending === 0);
+        }
+
+        const TOAST_STYLES = {
+            pending: ['bg-slate-800', 'ring-slate-600', 'text-slate-200'],
+            ok:      ['bg-emerald-900', 'ring-emerald-700', 'text-emerald-100'],
+            warn:    ['bg-amber-900', 'ring-amber-700', 'text-amber-100'],
+            error:   ['bg-red-900', 'ring-red-700', 'text-red-100'],
+        };
+
+        // At most this many on screen; a phone has no room for a stack and the
+        // oldest is the least interesting.
+        const MAX_TOASTS = 3;
+
+        function toast(kind, title, detail, holdMs) {
+            const box = document.getElementById('toasts');
+            const el = document.createElement('div');
+            el.className = 'px-3 py-2 rounded-lg ring-1 shadow-lg transition-opacity duration-300 '
+                + TOAST_STYLES[kind].join(' ');
+            // The detail line is the long one, and on a phone it is what turns a
+            // notification into a paragraph. Kept, but folded away behind a tap.
+            el.innerHTML =
+                '<div class="text-sm font-semibold leading-snug">' + title + '</div>'
+                + (detail
+                    ? '<details class="mt-0.5"><summary class="text-xs opacity-70 cursor-pointer '
+                      + 'list-none select-none">details</summary>'
+                      + '<div class="text-xs opacity-80 mt-1 leading-snug">' + detail + '</div>'
+                      + '</details>'
+                    : '');
+            el.addEventListener('click', function (e) {
+                if (e.target.tagName !== 'SUMMARY') el.remove();
+            });
+            box.appendChild(el);
+            while (box.childElementCount > MAX_TOASTS) box.firstElementChild.remove();
+            if (holdMs) {
+                setTimeout(function () {
+                    el.classList.add('opacity-0');
+                    setTimeout(function () { el.remove(); }, 300);
+                }, holdMs);
+            }
+            return el;
+        }
+
+        // Request names are the board's own, from pc_switch's protocol table.
+        const VERBS = {
+            turn_pc_on: 'Power on',
+            force_shutdown_pc: 'Force shutdown',
+            reboot_board: 'Reboot board',
+            force_restart: 'Force restart',
+        };
+
+        const STEPS = {
+            turn_pc_on: 'power on',
+            force_shutdown_pc: 'force shutdown',
+            reboot_board: 'board reboot',
+        };
+
+        // force_shutdown_pc deliberately does NOT confirm.
+        // reboot_board still does: it is the one button on the row that does
+        // something other than what the row is about.
+        const CONFIRMS = {
+            reboot_board:
+                'This restarts the switch board itself, not the PC. The PC is left '
+                + 'alone. Used to apply a main.py pushed over webrepl.',
+        };
+
+        function setState(btn, state) {
+            if (!btn) return;
+            btn.classList.remove('cmd-pending', 'cmd-queued', 'cmd-running');
+            if (state !== 'idle') btn.classList.add('cmd-' + state);
+            btn.disabled = state !== 'idle';
+        }
+
+        // Follows a command through /follow, which streams one JSON line per
+        // reply from the board: ack or running as the relay starts moving,
+        // queued while it waits behind another command, done when the relay
+        // lets go, or why it failed. The button shows where it is.
+        async function sendCommand(port, action, label, btn) {
+            const verb = VERBS[action] || action;
+            if (btn && btn.disabled) return;
+            if (CONFIRMS[action]
+                && !confirm(verb + ' — ' + label + '?\n\n' + CONFIRMS[action])) {
+                return;
+            }
+
+            pending++; setPaused();
+            setState(btn, 'pending');
+            let started = false;
+            let queuedShown = false;
+
+            function fail(kind, title, detail, ms) {
+                toast(kind, title, detail, ms || 10000);
+            }
+
+            function handle(ev) {
+                const step = STEPS[ev.step] || ev.step;
+                const second = action === 'force_restart' && ev.step === 'turn_pc_on';
+                const r = ev.response;
+                if (r === 'ack' || r === 'running') {
+                    setState(btn, 'running');
+                    if (!started) {
+                        started = true;
+                        toast('ok', verb + ' started', label, 6000);
+                    }
+                } else if (r === 'queued') {
+                    // A force restart's power on is queued behind its own
+                    // force shutdown on purpose; the button stays dark.
+                    if (!started) setState(btn, 'queued');
+                    if (!second && !queuedShown) {
+                        queuedShown = true;
+                        toast('warn', verb + ' queued', label
+                            + ' — waiting for the command already running on this relay.', 8000);
+                    }
+                } else if (r === 'done') {
+                    // the stream ends straight after; nothing to say
+                } else if (r === 'noack') {
+                    fail('warn', verb + ' sent (no reply)', label + ' — the board did not answer ('
+                        + ev.detail + '). Treat as sent.');
+                } else if (r === 'full') {
+                    fail('warn', 'Busy — ' + step + ' dropped', label
+                        + ' — a command is running with another queued. Try again once it finishes.', 12000);
+                } else if (r === 'error') {
+                    fail('error', step + ' rejected', label + ' — the board did not recognise '
+                        + ev.step + '; it is probably on older firmware. ' + (ev.detail || ''));
+                } else {
+                    const title = second ? 'Shut down, but power on failed (' + r + ')'
+                        : (r === 'timeout' ? 'Timed out' : verb + ' failed (' + r + ')');
+                    fail('error', title, label + (ev.detail ? ' — ' + ev.detail : ''));
+                }
+            }
+
+            try {
+                const res = await fetch('/follow/' + port + '/' + action, { method: 'POST' });
+                const type = res.headers.get('content-type') || '';
+                if (!type.includes('ndjson')) {
+                    const data = await res.json();
+                    fail('error', verb + ' failed (' + data.status + ')', data.detail);
+                    return;
+                }
+                const reader = res.body.getReader();
+                const decoder = new TextDecoder();
+                let buf = '';
+                for (;;) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    buf += decoder.decode(value, { stream: true });
+                    let i;
+                    while ((i = buf.indexOf('\n')) >= 0) {
+                        const line = buf.slice(0, i).trim();
+                        buf = buf.slice(i + 1);
+                        if (line) handle(JSON.parse(line));
+                    }
+                }
+            } catch (e) {
+                fail('error', 'Request failed', String(e));
+            } finally {
+                setState(btn, 'idle');
+                pending--; setPaused();
+            }
+        }
+
+        // ---- auto-refresh ----------------------------------------------
+        // Replaces <meta http-equiv="refresh">, which cannot be suspended and
+        // would wipe a toast mid-read.
+        setInterval(function () {
+            if (pending === 0 && !document.hidden
+                && document.getElementById('editModal').classList.contains('hidden')) {
+                window.location.reload();
+            }
+        }, 10000);
+    </script>
+</body>
+</html>
