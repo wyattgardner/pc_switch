@@ -20,7 +20,7 @@ WIRELESS_MODE = const(True)
 __SSID, __PASSWORD = const('your SSID'), const('your password')
 # Name the board goes by on the network, sent as its DHCP hostname and answered over mDNS as <name>.local
 # Give every board its own, letters, digits and hyphens only, or leave empty to keep the default
-BOARD_NAME = const('pc-switch')
+BOARD_NAME = const('wyatt-pc-switch')
 # GPIO pins used for relays and their corresponding ports used for socket communication (default 7776)
 # Add or remove (GPIO, port) pairs to serve any number of relays
 __RELAY_ASSIGNMENTS = ((2, 7776), (3, 7775), (4, 7774))
