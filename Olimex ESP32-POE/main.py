@@ -14,7 +14,7 @@ import uos
 from micropython import const
 
 # ISO 8601 UTC firmware build identifier
-FIRMWARE = const('2026-12-09T08:00:04Z')
+FIRMWARE = const('2026-12-09T08:39:29Z')
 # Name the board goes by on the network, sent as its DHCP hostname and answered over mDNS as <name>.local
 # Give every board its own, letters, digits and hyphens only, or leave empty to keep the default
 BOARD_NAME = const('server-pc-switch')
@@ -511,7 +511,11 @@ async def _ntp_settime():
     finally:
         sock.close()
 
-    seconds = struct.unpack("!I", reply[40:44])[0] - ntptime.NTP_DELTA
+    # Older ntptime names NTP_DELTA, newer builds work it out inside ntptime.time() from the epoch
+    delta = getattr(ntptime, 'NTP_DELTA', None)
+    if delta == None:
+        delta = 3155673600 if time.gmtime(0)[0] == 2000 else 2208988800
+    seconds = struct.unpack("!I", reply[40:44])[0] - delta
     tm = time.gmtime(seconds)
     RTC().datetime((tm[0], tm[1], tm[2], tm[6] + 1, tm[3], tm[4], tm[5], 0))
 
