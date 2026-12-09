@@ -152,3 +152,41 @@ Setup notes:
 - Most of the ESP32's other GPIOs are used by the Ethernet PHY (12, 17, 18, 19, 21, 22, 23, 25, 26, 27) and aren't free. GPIO34 through GPIO39 are input only, and GPIO34 is the user button.
 - `ENABLE_BLINKING` does nothing unless you wire your own LED to GPIO13. The 4 onboard LEDs are tied to the power rail and the Ethernet PHY, not to the ESP32, so no code can drive them.
 - There is no SSID or password to set, the board takes DHCP as soon as the link comes up.
+
+# Proxy
+proxy/pc_switch_proxy.py runs on an always-on machine on the same LAN as the boards (a home server, a Raspberry Pi) and sits between the app and the boards. It needs Python 3.11 or newer and nothing else.
+
+- Forwarding: it listens on one TCP port per mapping and passes each connection through to a relay on a board byte for byte, so the app talks to the proxy and gets every reply the board sends (`queued`, `running`, `done`). It only connects to the board once the app has sent something, so a phone that connects and stalls never ties up the board.
+- Status page: on port 8082, a page shows every mapping, whether its listener is up and whether its board answers (it sends the harmless `status` request every 30 s, only while the page is open). Its buttons power on, force shut down, force restart or reboot the board, and mappings can be added, edited and deleted there. Edits are kept in the state directory.
+- Force restart: a force shutdown with a power on queued straight behind it, which the board runs once its gap after the force shutdown is over. The button stays lit while the relay is held.
+- Following boards: it listens for the boards' [announcements](#announcements) and, when a board turns up at a new address under the same `BOARD_NAME`, moves that board's mappings there, so no DHCP reservation is needed. A name is only followed once its old address has been quiet for 150 s, so two boards left on the same name don't drag the mappings back and forth, and only addresses on your LAN (`lan_prefix`) are followed.
+
+To run it, copy proxy/config.example.toml to config.toml next to it, list your relays under `[[mappings]]` and set `lan_prefix` to your LAN, then:
+
+```
+python3 proxy/pc_switch_proxy.py --config proxy/config.toml
+```
+
+The config path can also come from the `PC_SWITCH_PROXY_CONFIG` environment variable. Open `http://<proxy address>:8082` and point the app at the proxy's address instead of the board's. Allow the relay ports and 8082 over TCP, and 7770 over UDP, through the machine's firewall.
+
+The page has no login and its buttons switch real computers, so keep port 8082 on your LAN or VPN and don't forward it. It loads Tailwind and its font from their CDNs, so the browser viewing it needs internet access.
+
+The proxy also answers `GET /health` and `GET /status` (every mapping with its board's last answer, as JSON, handy for a home dashboard; asking counts as viewing the page), `POST /switch/<local port>/<request>` (one request, the board's first reply as JSON) and `POST /follow/<local port>/<request or force_restart>` (one JSON line per reply until the command is over).
+
+To keep it running with systemd, save this as /etc/systemd/system/pc-switch-proxy.service, set `state_dir = "/var/lib/pc-switch-proxy"` in the config, then run `systemctl enable --now pc-switch-proxy`:
+
+```ini
+[Unit]
+Description=PC Switch proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/pc_switch/proxy/pc_switch_proxy.py --config /etc/pc-switch-proxy/config.toml
+DynamicUser=yes
+StateDirectory=pc-switch-proxy
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
