@@ -7,12 +7,14 @@ from machine import Pin, SPI, reset
 import ujson
 import uasyncio
 import ntptime
+import struct
+from machine import RTC
 import ubinascii
 import uos
 from micropython import const
 
 # ISO 8601 UTC firmware build identifier
-FIRMWARE = const('2026-12-09T06:43:38Z')
+FIRMWARE = const('2026-12-09T08:00:04Z')
 # Toggles between wireless (WiFi) and wired (Ethernet) mode
 # Set to true for Pico W and false for W5500-EVB-Pico
 WIRELESS_MODE = const(True)
@@ -89,12 +91,13 @@ else:
     nic = network.WIZNET5K(spi, Pin(17), Pin(20)) #spi, cs, reset pin
     nic.active(True)
 
-ntptime.timeout = NTP_TIMEOUT
 
 if ENABLE_LOGGING:
     log_file = open('log.txt', 'a')
 
 time_is_set = False
+# The NTP server's address, looked up once (a blocking DNS query) and kept
+ntp_address = None
 in_dst = False
 # One listening socket per relay, filled in by main()
 sockets = []
@@ -296,13 +299,33 @@ async def force_shutdown(relay):
     await uasyncio.sleep_ms(LONG_RELAY_TIME)
     relay.value(0)
 
-def _notify(conn, response):
+async def _send(conn, response):
+    # Sends one reply on a non-blocking socket, waiting in small steps when the send buffer is full.
+    # A blocking send here would freeze every relay and background task until it finished.
+    data = ujson.dumps({'response': response}) + '\n'
+    if isinstance(data, str):
+        data = data.encode()
+    data = memoryview(data)
+    deadline = time.ticks_add(time.ticks_ms(), RECEIVE_TIMEOUT * 1000)
+
+    while len(data):
+        try:
+            sent = conn.send(data)
+            data = data[sent:]
+        except OSError as e:
+            if e.args[0] != errno.EAGAIN:
+                raise
+            if time.ticks_diff(deadline, time.ticks_ms()) <= 0:
+                raise OSError(errno.ETIMEDOUT)
+            await uasyncio.sleep_ms(20)
+
+async def _notify(conn, response):
     # Returns the connection while it is still worth writing to, None once it is not
     if conn == None:
         return None
 
     try:
-        conn.sendall(ujson.dumps({'response': response}) + '\n')
+        await _send(conn, response)
         return conn
     except OSError as e:
         # A client that only wanted the first reply may already be gone, which is fine
@@ -317,14 +340,14 @@ async def _run_command(request, relay, lock, queue, conn=None, queued=False):
     try:
         async with lock:
             if queued:
-                conn = _notify(conn, 'running')
+                conn = await _notify(conn, 'running')
 
             if request == 'turn_pc_on':
                 await power_on(relay)
             else:
                 await force_shutdown(relay)
 
-            conn = _notify(conn, 'done')
+            conn = await _notify(conn, 'done')
             if conn != None:
                 conn.close()
                 conn = None
@@ -415,8 +438,8 @@ async def receive_command(socket, relay, port):
                     else:
                         raise
 
-            # Back to blocking just for the replies, which are a few dozen bytes and never wait
-            conn.settimeout(RECEIVE_TIMEOUT)
+            # The socket stays non-blocking for the replies too, _send waits for room without freezing
+            # the board
 
             # Excecute command to turn on PC
             if command != None:
@@ -440,17 +463,24 @@ async def receive_command(socket, relay, port):
                     keep_open = True
                     queue[0] += 1
                     _logger("Busy, command queued...\n")
-                    uasyncio.create_task(_run_command(request, relay, lock, queue, conn, True))
                 else:
                     response = 'ack'
                     keep_open = True
                     queue[0] += 1
-                    uasyncio.create_task(_run_command(request, relay, lock, queue, conn))
 
+                # The reply goes out before the command is started, so a later notice from the command
+                # can never overtake it on the same connection
+                follow = conn
                 try:
-                    conn.sendall(ujson.dumps({'response': response}) + '\n')
+                    await _send(conn, response)
                 except OSError as e:
                     _logger("Failed to send acknowledgement: {}".format(e))
+                    follow = None
+
+                if keep_open:
+                    uasyncio.create_task(_run_command(request, relay, lock, queue, follow, response == 'queued'))
+                    if follow == None:
+                        conn.close()
 
                 if request == 'reboot_board':
                     conn.close()
@@ -462,6 +492,42 @@ async def receive_command(socket, relay, port):
             if not keep_open:
                 conn.close()
 
+async def _ntp_settime():
+    # ntptime.settime() blocks the whole board for up to its timeout while it waits for the reply.
+    # This asks the same server over a non-blocking UDP socket and waits in small steps instead.
+    global ntp_address
+
+    if ntp_address == None:
+        # Blocking, but only the first time; the address is reused after that
+        ntp_address = socket.getaddrinfo(ntptime.host, 123)[0][-1]
+
+    query = bytearray(48)
+    query[0] = 0x1B
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setblocking(False)
+        sock.sendto(query, ntp_address)
+        deadline = time.ticks_add(time.ticks_ms(), NTP_TIMEOUT * 1000)
+
+        while True:
+            try:
+                reply = sock.recv(48)
+                break
+            except OSError as e:
+                if e.args[0] != errno.EAGAIN:
+                    raise
+            if time.ticks_diff(deadline, time.ticks_ms()) <= 0:
+                # Look the server up again next time, in case the pool moved
+                ntp_address = None
+                raise OSError(errno.ETIMEDOUT)
+            await uasyncio.sleep_ms(50)
+    finally:
+        sock.close()
+
+    seconds = struct.unpack("!I", reply[40:44])[0] - ntptime.NTP_DELTA
+    tm = time.gmtime(seconds)
+    RTC().datetime((tm[0], tm[1], tm[2], tm[6] + 1, tm[3], tm[4], tm[5], 0))
+
 async def sync_time(attempts=0):
     # An attempts of 0 keeps retrying until the sync succeeds
     global time_is_set
@@ -472,7 +538,7 @@ async def sync_time(attempts=0):
         attempt += 1
 
         try:
-            ntptime.settime()
+            await _ntp_settime()
             if CHECK_DST:
                 _check_dst()
             time_is_set = True
